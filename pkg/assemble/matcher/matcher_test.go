@@ -351,6 +351,83 @@ func TestNameVersionMatcher(t *testing.T) {
 			expectMatch:   false,
 			minConfidence: 0,
 		},
+		// Issue #390: version prefix normalization
+		{
+			name: "version prefix 'version X.Y.Z' matches 'X.Y.Z'",
+			primary: &mockComponent{
+				name:    "log4j-core",
+				version: "version 2.17.1",
+			},
+			secondary: &mockComponent{
+				name:    "log4j-core",
+				version: "2.17.1",
+			},
+			fuzzyMatch:    false,
+			typeMatch:     false,
+			expectMatch:   true,
+			minConfidence: 70,
+		},
+		{
+			name: "version prefix 'ver X.Y.Z' matches 'X.Y.Z'",
+			primary: &mockComponent{
+				name:    "log4j-core",
+				version: "ver 2.17.1",
+			},
+			secondary: &mockComponent{
+				name:    "log4j-core",
+				version: "2.17.1",
+			},
+			fuzzyMatch:    false,
+			typeMatch:     false,
+			expectMatch:   true,
+			minConfidence: 70,
+		},
+		{
+			name: "version prefix 'vX.Y.Z' matches 'X.Y.Z'",
+			primary: &mockComponent{
+				name:    "log4j-core",
+				version: "v2.17.1",
+			},
+			secondary: &mockComponent{
+				name:    "log4j-core",
+				version: "2.17.1",
+			},
+			fuzzyMatch:    false,
+			typeMatch:     false,
+			expectMatch:   true,
+			minConfidence: 70,
+		},
+		// Robust edge cases: words starting with "ver" or "v" should NOT be mangled
+		{
+			name: "version 'very 2.17.1' does NOT match '2.17.1'",
+			primary: &mockComponent{
+				name:    "log4j-core",
+				version: "very 2.17.1",
+			},
+			secondary: &mockComponent{
+				name:    "log4j-core",
+				version: "2.17.1",
+			},
+			fuzzyMatch:    false,
+			typeMatch:     false,
+			expectMatch:   false,
+			minConfidence: 0,
+		},
+		{
+			name: "version 'versionx 2.17.1' does NOT match '2.17.1'",
+			primary: &mockComponent{
+				name:    "log4j-core",
+				version: "versionx 2.17.1",
+			},
+			secondary: &mockComponent{
+				name:    "log4j-core",
+				version: "2.17.1",
+			},
+			fuzzyMatch:    false,
+			typeMatch:     false,
+			expectMatch:   false,
+			minConfidence: 0,
+		},
 	}
 
 	for _, tt := range tests {

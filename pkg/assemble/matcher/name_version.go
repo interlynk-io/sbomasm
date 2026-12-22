@@ -18,6 +18,7 @@ package matcher
 
 import (
 	"strings"
+	"unicode"
 )
 
 // NameVersionMatcher matches components based on name and version
@@ -106,16 +107,27 @@ func (m *NameVersionMatcher) normalizeName(name string) string {
 	return name
 }
 
-// normalizeVersion normalizes a version string for comparison
+// normalizeVersion normalizes a version string for comparison.
+// Strips common prefixes like "version", "ver", "v" only when followed by
+// a version number (whitespace or digit), to avoid mangling words like "very".
 func (m *NameVersionMatcher) normalizeVersion(version string) string {
-	// Trim spaces and convert to lowercase
 	version = strings.ToLower(strings.TrimSpace(version))
 
-	// Remove common version prefixes
-	version = strings.TrimPrefix(version, "v")
-	version = strings.TrimPrefix(version, "version")
-	version = strings.TrimPrefix(version, "ver")
-	version = strings.TrimSpace(version)
+	// Only strip prefix if followed by whitespace or digit.
+	// This prevents stripping "ver" from "very" or "versatile".
+	if rest := strings.TrimPrefix(version, "version"); rest != version {
+		if rest == "" || unicode.IsSpace(rune(rest[0])) || unicode.IsDigit(rune(rest[0])) {
+			version = strings.TrimSpace(rest)
+		}
+	} else if rest := strings.TrimPrefix(version, "ver"); rest != version {
+		if rest == "" || unicode.IsSpace(rune(rest[0])) || unicode.IsDigit(rune(rest[0])) {
+			version = strings.TrimSpace(rest)
+		}
+	} else if rest := strings.TrimPrefix(version, "v"); rest != version {
+		if rest == "" || unicode.IsSpace(rune(rest[0])) || unicode.IsDigit(rune(rest[0])) {
+			version = strings.TrimSpace(rest)
+		}
+	}
 
 	return version
 }
