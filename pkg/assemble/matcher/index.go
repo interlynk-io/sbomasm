@@ -249,9 +249,11 @@ func (idx *ComponentIndex) Size() int {
 	return len(idx.components)
 }
 
-// removeVersionFromPurl is a helper to remove version from purl for indexing
+// removeVersionFromPurl is a helper to remove version from purl for indexing.
+// Uses LastIndex because scoped packages (e.g. pkg:npm/@types/node@20.14.10)
+// contain '@' in the namespace.
 func removeVersionFromPurl(purl string) string {
-	atIndex := strings.Index(purl, "@")
+	atIndex := strings.LastIndex(purl, "@")
 	if atIndex == -1 {
 		return purl
 	}

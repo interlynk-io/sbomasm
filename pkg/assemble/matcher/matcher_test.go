@@ -110,6 +110,43 @@ func TestPurlMatcher(t *testing.T) {
 			expectMatch:   false,
 			confidence:    0,
 		},
+		// Issue #391: scoped npm PURLs should not collapse
+		{
+			name: "scoped npm different packages do NOT match",
+			primary: &mockComponent{
+				purl: "pkg:npm/@babel/core@7.24.0",
+			},
+			secondary: &mockComponent{
+				purl: "pkg:npm/@types/node@20.14.10",
+			},
+			strictVersion: false,
+			expectMatch:   false,
+			confidence:    0,
+		},
+		{
+			name: "scoped npm same package matches ignoring version",
+			primary: &mockComponent{
+				purl: "pkg:npm/@types/node@20.14.10",
+			},
+			secondary: &mockComponent{
+				purl: "pkg:npm/@types/node@20.15.0",
+			},
+			strictVersion: false,
+			expectMatch:   true,
+			confidence:    100,
+		},
+		{
+			name: "scoped npm same package exact version match",
+			primary: &mockComponent{
+				purl: "pkg:npm/@types/node@20.14.10",
+			},
+			secondary: &mockComponent{
+				purl: "pkg:npm/@types/node@20.14.10",
+			},
+			strictVersion: true,
+			expectMatch:   true,
+			confidence:    100,
+		},
 	}
 
 	for _, tt := range tests {

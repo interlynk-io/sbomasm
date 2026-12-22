@@ -88,9 +88,10 @@ func (m *PurlMatcher) normalizePurl(purl string) string {
 // removeVersion removes the version part from a purl
 func (m *PurlMatcher) removeVersion(purl string) string {
 	// Purl format: pkg:type/namespace/name@version?qualifiers#subpath
-	// We want to remove @version part
+	// We want to remove @version part. Use LastIndex because scoped packages
+	// (e.g. pkg:npm/@types/node@20.14.10) contain '@' in the namespace.
 
-	atIndex := strings.Index(purl, "@")
+	atIndex := strings.LastIndex(purl, "@")
 	if atIndex == -1 {
 		return purl
 	}
