@@ -23,12 +23,29 @@ import (
 	"strings"
 
 	cydx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/package-url/packageurl-go"
 )
+
+type componentKey struct {
+	kind, name, version, group string
+}
+
+// Some generators only record the npm scope in the PURL. Parse it so that
+// %40jest and @jest match the same explicit CycloneDX group.
+func componentGroup(c *cydx.Component) string {
+	if c.Group != "" || c.PackageURL == "" {
+		return c.Group
+	}
+	if p, err := packageurl.FromString(c.PackageURL); err == nil && p.Type == packageurl.TypeNPM {
+		return p.Namespace
+	}
+	return ""
+}
 
 type uniqueComponentService struct {
 	ctx context.Context
 	// unique list of new components
-	compMap map[string]*cydx.Component
+	compMap map[componentKey]*cydx.Component
 
 	// mapping from old component id to new component id
 	idMap map[string]string
@@ -40,7 +57,7 @@ type uniqueComponentService struct {
 func newUniqueComponentService(ctx context.Context) *uniqueComponentService {
 	return &uniqueComponentService{
 		ctx:     ctx,
-		compMap: make(map[string]*cydx.Component),
+		compMap: make(map[componentKey]*cydx.Component),
 		idMap:   make(map[string]string),
 		usedIDs: make(map[string]bool),
 	}
@@ -51,10 +68,12 @@ func (s *uniqueComponentService) StoreAndCloneWithNewID(c *cydx.Component) (*cyd
 		return nil, false
 	}
 
-	lookupKey := fmt.Sprintf("%s-%s-%s",
-		strings.ToLower(string(c.Type)),
-		strings.ToLower(c.Name),
-		strings.ToLower(c.Version))
+	lookupKey := componentKey{
+		kind:    strings.ToLower(string(c.Type)),
+		name:    strings.ToLower(c.Name),
+		version: strings.ToLower(c.Version),
+		group:   componentGroup(c),
+	}
 
 	if foundComp, ok := s.compMap[lookupKey]; ok {
 		if c.BOMRef != foundComp.BOMRef {

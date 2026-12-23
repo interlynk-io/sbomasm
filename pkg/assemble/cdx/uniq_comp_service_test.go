@@ -92,3 +92,79 @@ func TestResolveDepIDsDropsRepeats(t *testing.T) {
 		t.Fatalf("ResolveDepIDs = %v, want %v", got, want)
 	}
 }
+
+// Issue #393: the edge from @jest/expect to expect must survive in either
+// component order. Only reverse the inventory, never the dependency.
+func TestNPMScopedDependency(t *testing.T) {
+	scoped := cydx.Component{
+		BOMRef: "s", Type: cydx.ComponentTypeLibrary, Group: "@jest", Name: "expect",
+		Version: "1.0.0", PackageURL: "pkg:npm/%40jest/expect@1.0.0",
+	}
+	plain := cydx.Component{
+		BOMRef: "u", Type: cydx.ComponentTypeLibrary, Name: "expect",
+		Version: "1.0.0", PackageURL: "pkg:npm/expect@1.0.0",
+	}
+	for name, components := range map[string][]cydx.Component{
+		"scoped first": {scoped, plain},
+		"plain first":  {plain, scoped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := []*cydx.BOM{{
+				Components: &components,
+				Dependencies: &[]cydx.Dependency{
+					{Ref: scoped.BOMRef, Dependencies: &[]string{plain.BOMRef}},
+				},
+			}}
+			cs := newUniqueComponentService(context.Background())
+			refs := make(map[string]string)
+			for _, c := range buildComponentList(in, cs) {
+				refs[c.PackageURL] = c.BOMRef
+			}
+			from, to := refs[scoped.PackageURL], refs[plain.PackageURL]
+			if from == "" || to == "" || from == to {
+				t.Fatalf("expected two distinct package refs, got %v", refs)
+			}
+			deps := buildDependencyList(in, cs)
+			if len(deps) != 1 || deps[0].Ref != from || deps[0].Dependencies == nil {
+				t.Fatalf("expected one dependency entry for %q, got %+v", from, deps)
+			}
+			if got := *deps[0].Dependencies; !reflect.DeepEqual(got, []string{to}) {
+				t.Fatalf("%q depends on %v, want only %q", from, got, to)
+			}
+		})
+	}
+}
+
+func TestStoreAndCloneWithNewIDGroups(t *testing.T) {
+	const scoped = "pkg:npm/%40jest/expect@1.0.0"
+	for _, tc := range []struct {
+		name                         string
+		groupA, purlA, groupB, purlB string
+		duplicate                    bool
+	}{
+		{"different scopes without groups", "", scoped, "", "pkg:npm/%40other/expect@1.0.0", false},
+		{"scope only in purl", "", scoped, "", "pkg:npm/expect@1.0.0", false},
+		{"scope only in group", "@jest", "", "", "", false},
+		{"invalid purl with group", "@jest", "pkg:npm/%ZZ/expect", "", "", false},
+		{"same scope without group", "@jest", scoped, "", scoped, true},
+		{"encoded and literal scope", "", scoped, "", "pkg:npm/@jest/expect@1.0.0", true},
+		{"same scope without purl", "@jest", "", "", scoped, true},
+		{"explicit group takes precedence", "@other", scoped, "@jest", scoped, false},
+		{"different groups without purls", "com.example", "", "org.example", "", false},
+		{"same group without purls", "com.example", "", "com.example", "", true},
+		{"different Maven groups", "com.example", "pkg:maven/com.example/expect@1.0.0", "org.example", "pkg:maven/org.example/expect@1.0.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := cydx.Component{BOMRef: "a", Type: cydx.ComponentTypeLibrary, Name: "expect", Version: "1.0.0"}
+			b := a
+			a.Group, a.PackageURL = tc.groupA, tc.purlA
+			b.BOMRef, b.Group, b.PackageURL = "b", tc.groupB, tc.purlB
+			cs := newUniqueComponentService(context.Background())
+			first, _ := cs.StoreAndCloneWithNewID(&a)
+			second, dup := cs.StoreAndCloneWithNewID(&b)
+			if dup != tc.duplicate || (first.BOMRef == second.BOMRef) != tc.duplicate {
+				t.Fatalf("refs %q and %q, duplicate = %v, want %v", first.BOMRef, second.BOMRef, dup, tc.duplicate)
+			}
+		})
+	}
+}

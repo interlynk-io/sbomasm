@@ -129,13 +129,9 @@ func (m *merge) combinedMerge() error {
 		}
 	} else if m.settings.Assemble.FlatMerge {
 		if m.settings.Assemble.IsFlatMergeWithPrimary {
-			// Flat merge with primary: filter out primary's component from flat list
-
-			primaryName := m.out.Metadata.Component.Name
-			primaryVersion := m.out.Metadata.Component.Version
-
+			// Only exclude the normalized primary. Another group can share its name and version.
 			filteredPriCompList := lo.Filter(priCompList, func(c cydx.Component, _ int) bool {
-				return !(c.Name == primaryName && c.Version == primaryVersion)
+				return c.BOMRef != m.out.Metadata.Component.BOMRef
 			})
 
 			finalCompList := append(filteredPriCompList, compList...)
