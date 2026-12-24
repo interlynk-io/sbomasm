@@ -71,7 +71,7 @@ func (m *merge) combinedMerge() error {
 	m.loadBoms()
 
 	log.Debugf("initialize component service")
-	cs := newUniqueComponentService(*m.settings.Ctx)
+	cs := newUniqueComponentService(*m.settings.Ctx, m.in...)
 
 	// Build primary component list from each sbom
 	priCompList := buildPrimaryComponentList(m.in, cs)

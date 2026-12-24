@@ -27,23 +27,63 @@ import (
 )
 
 type componentKey struct {
-	kind, name, version, group string
+	kind, name, version, group, purl string
 }
 
-// Some generators only record the npm scope in the PURL. Parse it so that
-// %40jest and @jest match the same explicit CycloneDX group.
-func componentGroup(c *cydx.Component) string {
-	if c.Group != "" || c.PackageURL == "" {
-		return c.Group
+// A PURL can distinguish otherwise identical components, but a library and
+// a file may share a PURL. Keep the component fields in both cases.
+func keyForComponent(c *cydx.Component) componentKey {
+	k := componentKey{
+		kind:    strings.ToLower(string(c.Type)),
+		name:    strings.ToLower(c.Name),
+		version: strings.ToLower(c.Version),
+		group:   c.Group,
 	}
-	if p, err := packageurl.FromString(c.PackageURL); err == nil && p.Type == packageurl.TypeNPM {
-		return p.Namespace
+	if c.PackageURL == "" {
+		return k
 	}
-	return ""
+	if p, err := packageurl.FromString(c.PackageURL); err == nil {
+		if k.group == "" {
+			k.group = p.Namespace
+		}
+		k.purl = p.ToString()
+	}
+	return k
+}
+
+// A component without a usable PURL can match a single known PURL for its
+// fields. Check all inputs first so an ambiguous match never depends on order.
+func uniquePURLs(boms []*cydx.BOM) map[componentKey]string {
+	index := make(map[componentKey]string)
+	add := func(c *cydx.Component) {
+		k := keyForComponent(c)
+		if k.purl == "" {
+			return
+		}
+		purl := k.purl
+		k.purl = ""
+		if previous, seen := index[k]; !seen {
+			index[k] = purl
+		} else if previous != purl {
+			index[k] = "" // Multiple candidates. Keep unqualified components separate.
+		}
+	}
+	for _, bom := range boms {
+		if bom.Metadata != nil && bom.Metadata.Component != nil {
+			add(bom.Metadata.Component)
+		}
+		if bom.Components != nil {
+			for i := range *bom.Components {
+				add(&(*bom.Components)[i])
+			}
+		}
+	}
+	return index
 }
 
 type uniqueComponentService struct {
-	ctx context.Context
+	ctx          context.Context
+	purlByFields map[componentKey]string
 	// unique list of new components
 	compMap map[componentKey]*cydx.Component
 
@@ -54,12 +94,13 @@ type uniqueComponentService struct {
 	usedIDs map[string]bool
 }
 
-func newUniqueComponentService(ctx context.Context) *uniqueComponentService {
+func newUniqueComponentService(ctx context.Context, boms ...*cydx.BOM) *uniqueComponentService {
 	return &uniqueComponentService{
-		ctx:     ctx,
-		compMap: make(map[componentKey]*cydx.Component),
-		idMap:   make(map[string]string),
-		usedIDs: make(map[string]bool),
+		ctx:          ctx,
+		purlByFields: uniquePURLs(boms),
+		compMap:      make(map[componentKey]*cydx.Component),
+		idMap:        make(map[string]string),
+		usedIDs:      make(map[string]bool),
 	}
 }
 
@@ -68,11 +109,9 @@ func (s *uniqueComponentService) StoreAndCloneWithNewID(c *cydx.Component) (*cyd
 		return nil, false
 	}
 
-	lookupKey := componentKey{
-		kind:    strings.ToLower(string(c.Type)),
-		name:    strings.ToLower(c.Name),
-		version: strings.ToLower(c.Version),
-		group:   componentGroup(c),
+	lookupKey := keyForComponent(c)
+	if lookupKey.purl == "" {
+		lookupKey.purl = s.purlByFields[lookupKey]
 	}
 
 	if foundComp, ok := s.compMap[lookupKey]; ok {

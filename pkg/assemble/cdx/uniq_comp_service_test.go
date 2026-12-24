@@ -115,7 +115,7 @@ func TestNPMScopedDependency(t *testing.T) {
 					{Ref: scoped.BOMRef, Dependencies: &[]string{plain.BOMRef}},
 				},
 			}}
-			cs := newUniqueComponentService(context.Background())
+			cs := newUniqueComponentService(context.Background(), in...)
 			refs := make(map[string]string)
 			for _, c := range buildComponentList(in, cs) {
 				refs[c.PackageURL] = c.BOMRef
@@ -153,18 +153,71 @@ func TestStoreAndCloneWithNewIDGroups(t *testing.T) {
 		{"different groups without purls", "com.example", "", "org.example", "", false},
 		{"same group without purls", "com.example", "", "com.example", "", true},
 		{"different Maven groups", "com.example", "pkg:maven/com.example/expect@1.0.0", "org.example", "pkg:maven/org.example/expect@1.0.0", false},
+		{"Maven namespaces", "", "pkg:maven/com.example/expect@1.0.0", "", "pkg:maven/org.example/expect@1.0.0", false},
+		{"Go namespaces", "", "pkg:golang/github.com/a/expect@1.0.0", "", "pkg:golang/github.com/b/expect@1.0.0", false},
+		{"Maven group only on one side", "com.example", "", "", "pkg:maven/com.example/expect@1.0.0", true},
+		{"different ecosystems", "", "pkg:npm/expect@1.0.0", "", "pkg:pypi/expect@1.0.0", false},
+		{"different architectures", "", "pkg:generic/expect@1.0.0?arch=amd64", "", "pkg:generic/expect@1.0.0?arch=arm64", false},
+		{"equivalent qualifiers", "", "pkg:generic/expect@1.0.0?os=linux&arch=amd64", "", "pkg:generic/expect@1.0.0?arch=amd64&os=linux", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := cydx.Component{BOMRef: "a", Type: cydx.ComponentTypeLibrary, Name: "expect", Version: "1.0.0"}
 			b := a
 			a.Group, a.PackageURL = tc.groupA, tc.purlA
 			b.BOMRef, b.Group, b.PackageURL = "b", tc.groupB, tc.purlB
-			cs := newUniqueComponentService(context.Background())
+			cs := newUniqueComponentService(context.Background(), &cydx.BOM{Components: &[]cydx.Component{a, b}})
 			first, _ := cs.StoreAndCloneWithNewID(&a)
 			second, dup := cs.StoreAndCloneWithNewID(&b)
 			if dup != tc.duplicate || (first.BOMRef == second.BOMRef) != tc.duplicate {
 				t.Fatalf("refs %q and %q, duplicate = %v, want %v", first.BOMRef, second.BOMRef, dup, tc.duplicate)
 			}
 		})
+	}
+}
+
+// A missing PURL must not bind to whichever architecture was seen first.
+// Include a metadata component because it is stored before the flat list.
+func TestAmbiguousComponentPURL(t *testing.T) {
+	amd := *zlib("amd")
+	amd.PackageURL += "?arch=amd64"
+	arm := *zlib("arm")
+	arm.PackageURL += "?arch=arm64"
+	unknown := *zlib("unknown")
+	unknown.PackageURL = ""
+	for _, order := range [][3]cydx.Component{
+		{unknown, amd, arm}, {amd, unknown, arm}, {arm, amd, unknown},
+	} {
+		in := []*cydx.BOM{
+			{Metadata: &cydx.Metadata{Component: &order[0]}},
+			{Components: &[]cydx.Component{order[1], order[2]}},
+		}
+		cs := newUniqueComponentService(context.Background(), in...)
+		buildPrimaryComponentList(in, cs)
+		buildComponentList(in, cs)
+		if got := cs.ResolveDepIDs([]string{"unknown", "amd", "arm"}); len(got) != 3 {
+			t.Errorf("primary %q: expected three distinct refs, got %v", order[0].BOMRef, got)
+		}
+	}
+}
+
+// A file and its library can share a PURL (#366). Their edge must not become a self-link.
+func TestSharedPURLDependency(t *testing.T) {
+	lib, file := *zlib("lib"), *zlib("file")
+	file.Type = cydx.ComponentTypeFile
+	in := []*cydx.BOM{{
+		Components: &[]cydx.Component{lib, file},
+		Dependencies: &[]cydx.Dependency{
+			{Ref: lib.BOMRef, Dependencies: &[]string{file.BOMRef}},
+		},
+	}}
+	cs := newUniqueComponentService(context.Background(), in...)
+	components := buildComponentList(in, cs)
+	deps := buildDependencyList(in, cs)
+	if len(components) != 2 || components[0].BOMRef == components[1].BOMRef {
+		t.Fatalf("expected distinct library and file, got %+v", components)
+	}
+	if len(deps) != 1 || deps[0].Ref != components[0].BOMRef || deps[0].Dependencies == nil ||
+		!reflect.DeepEqual(*deps[0].Dependencies, []string{components[1].BOMRef}) {
+		t.Fatalf("expected a dependency from library to file, got %+v", deps)
 	}
 }
