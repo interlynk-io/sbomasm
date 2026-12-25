@@ -182,14 +182,40 @@ func (a *augmentMerge) processSecondaryBom(sbom *cydx.BOM) error {
 	matchedCount := 0
 	addedCount := 0
 
-	for _, comp := range *sbom.Components {
-		unifiedComp := matcher.NewCDXComponent(&comp)
+	// Process metadata.component if it exists -- treat it the same as any other
+	// component for matching, merging, and dependency tracking.
+	if sbom.Metadata != nil && sbom.Metadata.Component != nil {
+		metaComp := sbom.Metadata.Component
+		unifiedComp := matcher.NewCDXComponent(metaComp)
 
-		// Find matching component in primary
+		// Find matching component in primary SBOM
 		matchResult := a.index.FindBestMatch(unifiedComp, a.matcher)
 
 		if matchResult != nil {
-			// Component exists in primary, merge it
+			// Component exists in primary SBOM, augment fields
+			log.Debugf("Found match for metadata.component %s with confidence %d", metaComp.Name, matchResult.Confidence)
+			primaryComp := matchResult.Primary.GetOriginal().(*cydx.Component)
+			a.mergeComponent(primaryComp, metaComp)
+			// Track the mapping so dependencies referencing the metadata
+			// component's BOM-ref are resolved to the primary component
+			a.processedComps[metaComp.BOMRef] = primaryComp.BOMRef
+			matchedCount++
+		} else {
+			// Metadata component doesn't match anything in primary.
+			// Track it so dependencies referencing it are still resolved.
+			log.Debugf("No match for metadata.component %s, tracking ref only", metaComp.Name)
+			a.processedComps[metaComp.BOMRef] = metaComp.BOMRef
+		}
+	}
+
+	for _, comp := range *sbom.Components {
+		unifiedComp := matcher.NewCDXComponent(&comp)
+
+		// Find matching component in primary SBOM
+		matchResult := a.index.FindBestMatch(unifiedComp, a.matcher)
+
+		if matchResult != nil {
+			// Component exists in primary SBOM, augment it
 			log.Debugf("Found match for component %s with confidence %d", comp.Name, matchResult.Confidence)
 			primaryComp := matchResult.Primary.GetOriginal().(*cydx.Component)
 			a.mergeComponent(primaryComp, &comp)
