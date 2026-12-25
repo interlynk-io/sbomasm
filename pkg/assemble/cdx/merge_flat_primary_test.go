@@ -18,6 +18,9 @@ package cdx
 
 import (
 	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	cydx "github.com/CycloneDX/cyclonedx-go"
@@ -169,6 +172,37 @@ func parseCDXBytesForFlat(data []byte) (*cydx.BOM, error) {
 		return nil, err
 	}
 	return bom, nil
+}
+
+func TestFlatMergeWithPrimary_DifferentGroups(t *testing.T) {
+	dir := t.TempDir()
+	writeBOM := func(group string) string {
+		t.Helper()
+		path := filepath.Join(dir, group+".json")
+		data := fmt.Sprintf(`{
+			"bomFormat":"CycloneDX", "specVersion":"1.5", "version":1,
+			"metadata":{"component":{"type":"application", "bom-ref":%q,
+				"group":%q, "name":"app", "version":"1"}},
+			"dependencies":[{"ref":%q, "dependsOn":[]}]
+		}`, group, group, group)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	ctx := setupTestContext()
+	m := newMerge(&MergeSettings{
+		Ctx:      &ctx,
+		Assemble: assemble{FlatMerge: true, IsFlatMergeWithPrimary: true, PrimaryFile: writeBOM("com.example")},
+		Input:    input{Files: []string{writeBOM("org.example")}},
+		Output:   output{File: filepath.Join(dir, "merged.json")},
+	})
+	if err := m.combinedMerge(); err != nil {
+		t.Fatal(err)
+	}
+	if m.out.Components == nil || len(*m.out.Components) != 1 || (*m.out.Components)[0].Group != "org.example" {
+		t.Fatalf("expected only the secondary application in components, got %+v", m.out.Components)
+	}
 }
 
 // Test: Basic flat merge with primary - 1 secondary
