@@ -19,6 +19,7 @@ package rm
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 
 	cydx "github.com/CycloneDX/cyclonedx-go"
@@ -120,5 +121,65 @@ func TestSelectComponents_CDX_MetadataComponentOnly(t *testing.T) {
 	}
 	if len(result) != 0 {
 		t.Fatalf("expected 0 components for non-matching name, got %d", len(result))
+	}
+}
+
+// removeCdxComponent runs a component removal by name and version.
+func removeCdxComponent(t *testing.T, bom *cydx.BOM, name, version string) {
+	t.Helper()
+	params := newRmParams(t)
+	params.SpecKey = "cdx"
+	params.Kind = types.ComponentRemoval
+	params.ComponentName = name
+	params.ComponentVersion = version
+
+	engine := &ComponentsOperationEngine{doc: &cdxDoc{bom: bom}}
+	if err := engine.Execute(*params.Ctx, params); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+}
+
+// bom-ref is optional: removing one component without it must not remove the others.
+func TestRemoveComponents_CDX_WithoutBOMRef(t *testing.T) {
+	bom := parseCdxFromBytes(t, []byte(`{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {"component": {"type": "application", "name": "app", "version": "1.0.0"}},
+  "components": [
+    {"type": "library", "name": "debug", "version": "4.4.3"},
+    {"type": "library", "name": "ms", "version": "2.1.3"},
+    {"type": "library", "name": "ms", "version": "2.0.0"},
+    {"bom-ref": "send", "type": "library", "name": "send", "version": "1.2.1"}
+  ]
+}`))
+
+	removeCdxComponent(t, bom, "ms", "2.1.3")
+
+	var got []string
+	for _, c := range *bom.Components {
+		got = append(got, c.Name+"@"+c.Version)
+	}
+	if want := []string{"debug@4.4.3", "ms@2.0.0", "send@1.2.1"}; !slices.Equal(got, want) {
+		t.Errorf("components after removal: got %q, want %q", got, want)
+	}
+	if bom.Metadata.Component == nil {
+		t.Error("the primary component was removed too")
+	}
+}
+
+// components is optional: this used to panic.
+func TestRemoveComponents_CDX_MetadataComponentOnly(t *testing.T) {
+	bom := parseCdxFromBytes(t, []byte(`{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {"component": {"type": "application", "name": "app", "version": "1.0.0"}}
+}`))
+
+	removeCdxComponent(t, bom, "app", "1.0.0")
+
+	if bom.Metadata.Component != nil {
+		t.Errorf("expected the primary component to be removed, got %q", bom.Metadata.Component.Name)
 	}
 }

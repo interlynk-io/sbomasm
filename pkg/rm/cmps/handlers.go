@@ -18,6 +18,7 @@ package cmps
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -236,28 +237,29 @@ func RemoveComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, selectedCo
 		doc.Packages = filtered
 
 	case *cydx.BOM:
-		var filtered []cydx.Component
 		toRemove := make(map[string]bool)
 		for _, comp := range selectedComponents {
 			totalSelectedComponents++
 			if cdxComp, ok := comp.(cydx.Component); ok {
-				toRemove[cdxComp.BOMRef] = true
+				toRemove[cdxComponentKey(cdxComp)] = true
 			}
 		}
-		for _, c := range *doc.Components {
-			if !toRemove[c.BOMRef] {
-				filtered = append(filtered, c)
+		if doc.Components != nil {
+			filtered := make([]cydx.Component, 0, len(*doc.Components))
+			for _, c := range *doc.Components {
+				if !toRemove[cdxComponentKey(c)] {
+					filtered = append(filtered, c)
+				}
+				totalRemovedComponents++
 			}
-			totalRemovedComponents++
+			doc.Components = &filtered
 		}
 		if doc.Metadata != nil && doc.Metadata.Component != nil {
-			metaRef := doc.Metadata.Component.BOMRef
-			if _, ok := toRemove[metaRef]; ok {
+			if toRemove[cdxComponentKey(*doc.Metadata.Component)] {
 				totalRemovedComponents++
 				doc.Metadata.Component = nil
 			}
 		}
-		doc.Components = &filtered
 
 	default:
 		return fmt.Errorf("unsupported SBOM format for component removal")
@@ -387,11 +389,13 @@ func SelectComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, params *ty
 			}
 		}
 	case *cydx.BOM:
-		for _, component := range *doc.Components {
-			totalComponents++
-			if shouldSelectCDXComponent(&component, params) {
-				selectedComponents = append(selectedComponents, component)
-				totalSelectedComponents++
+		if doc.Components != nil {
+			for _, component := range *doc.Components {
+				totalComponents++
+				if shouldSelectCDXComponent(&component, params) {
+					selectedComponents = append(selectedComponents, component)
+					totalSelectedComponents++
+				}
 			}
 		}
 
@@ -411,6 +415,19 @@ func SelectComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, params *ty
 	}
 
 	return selectedComponents, nil
+}
+
+// cdxComponentKey identifies a component inside one BOM. bom-ref is optional in
+// CycloneDX, so a component without one is identified by its content.
+func cdxComponentKey(comp cydx.Component) string {
+	if comp.BOMRef != "" {
+		return comp.BOMRef
+	}
+	content, err := json.Marshal(comp)
+	if err != nil {
+		return comp.Name + "@" + comp.Version
+	}
+	return string(content)
 }
 
 func shouldSelectSPDXComponent(pkg spdx.Package, params *types.RmParams) bool {
