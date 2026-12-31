@@ -28,83 +28,62 @@ import (
 	"github.com/interlynk-io/sbomasm/v2/pkg/sbom"
 	spdx3 "github.com/interlynk-io/spdx-zen/model/v3.0.1"
 	"github.com/interlynk-io/spdx-zen/parse"
+	"github.com/samber/lo"
 	"github.com/spdx/tools-golang/spdx"
+	"github.com/spdx/tools-golang/spdx/v2/common"
 	v2_3 "github.com/spdx/tools-golang/spdx/v2/v2_3"
 )
 
-func RemoveDependencies(ctx context.Context, sbomDoc sbom.SBOMDocument, selectedDependencies []interface{}) error {
+// RemoveDependencies removes every link from or to the removed components.
+// Links between the remaining components stay.
+func RemoveDependencies(ctx context.Context, sbomDoc sbom.SBOMDocument, removedComponents []interface{}) error {
 	log := logger.FromContext(ctx)
 
-	var totalSelectedDependencies int
 	var totalRemovedDependencies int
 
 	switch doc := sbomDoc.Document().(type) {
 	case *parse.Document:
-		toRemove := make(map[string]bool)
-		for _, dep := range selectedDependencies {
-			if depRef, ok := dep.(string); ok {
-				toRemove[depRef] = true
-			}
-		}
-
-		var filtered []*spdx3.Relationship
-		for _, rel := range doc.Relationships {
-			// Remove relationships where the target (To) is being removed
-			shouldRemove := false
-			for _, to := range rel.To {
-				if toRemove[to.SpdxID] {
-					shouldRemove = true
-					break
-				}
-			}
-			if !shouldRemove {
-				filtered = append(filtered, rel)
-			}
-			totalRemovedDependencies++
-		}
-		doc.Relationships = filtered
+		// RemoveComponents already did this, because it also cleans up the elements
+		// that only the removed relationships used.
 
 	case *spdx.Document:
-
-		toRemove := make(map[string]bool)
-		for _, dep := range selectedDependencies {
-			if depRef, ok := dep.(string); ok {
-				toRemove[depRef] = true
+		removed := make(map[string]bool)
+		for _, comp := range removedComponents {
+			if pkg, ok := comp.(spdx.Package); ok {
+				removed[string(pkg.PackageSPDXIdentifier)] = true
 			}
 		}
 
 		var filtered []*v2_3.Relationship
 		for _, rel := range doc.Relationships {
-			if !toRemove[string(rel.RefB.ElementRefID)] {
-				filtered = append(filtered, rel)
+			if touchesSPDXPackage(rel, removed) {
+				totalRemovedDependencies++
+				continue
 			}
-			totalRemovedDependencies++
+			filtered = append(filtered, rel)
 		}
 		doc.Relationships = filtered
 
 	case *cydx.BOM:
-		toRemove := make(map[string]bool)
-		for _, dep := range selectedDependencies {
-			depRef, ok := dep.(cydx.Dependency)
-
-			if !ok {
-				log.Debugf("Skipping non-CDX dependency: %T\n", dep)
-				continue
+		removed := make(map[string]bool)
+		for _, comp := range removedComponents {
+			if cdxComp, ok := comp.(cydx.Component); ok {
+				removed[cdxComp.BOMRef] = true
 			}
-
-			totalSelectedDependencies++
-			toRemove[depRef.Ref] = true
 		}
 
 		if doc.Dependencies == nil {
 			return nil
 		}
-		var filtered []cydx.Dependency
+		filtered := make([]cydx.Dependency, 0, len(*doc.Dependencies))
 		for _, dep := range *doc.Dependencies {
-			if !toRemove[dep.Ref] {
-				filtered = append(filtered, dep)
+			if removed[dep.Ref] {
+				totalRemovedDependencies++
+				continue
 			}
-			totalRemovedDependencies++
+			dep.Dependencies = withoutRefs(dep.Dependencies, removed)
+			dep.Provides = withoutRefs(dep.Provides, removed)
+			filtered = append(filtered, dep)
 		}
 		doc.Dependencies = &filtered
 
@@ -112,8 +91,40 @@ func RemoveDependencies(ctx context.Context, sbomDoc sbom.SBOMDocument, selected
 		return fmt.Errorf("unsupported SBOM format for dependency removal")
 	}
 
-	log.Debugf("Total selected dependencies: %d, Total removed dependencies: %d", totalSelectedDependencies, totalRemovedDependencies)
+	log.Debugf("Total removed dependencies: %d", totalRemovedDependencies)
 	return nil
+}
+
+// touchesSPDXPackage reports whether a relationship starts or ends at one of the
+// given packages. IDs that point into another document never match.
+func touchesSPDXPackage(rel *v2_3.Relationship, pkgIDs map[string]bool) bool {
+	for _, ref := range []common.DocElementID{rel.RefA, rel.RefB} {
+		if ref.DocumentRefID == "" && pkgIDs[string(ref.ElementRefID)] {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutRefs returns refs without the removed ones, and nil when none are left.
+func withoutRefs(refs *[]string, removed map[string]bool) *[]string {
+	if refs == nil {
+		return nil
+	}
+	var kept []string
+	for _, ref := range *refs {
+		if !removed[ref] {
+			kept = append(kept, ref)
+		}
+	}
+	switch len(kept) {
+	case len(*refs):
+		return refs
+	case 0:
+		return nil
+	default:
+		return &kept
+	}
 }
 
 func RemoveComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, selectedComponents []interface{}) error {
@@ -164,7 +175,7 @@ func RemoveComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, selectedCo
 			}
 		}
 
-		// Remove relationships whose From or To field points to a deleted package
+		// Remove the links from and to the deleted packages
 		var filteredRelationships []*spdx3.Relationship
 		for _, rel := range doc.Relationships {
 			if toRemove[rel.From.GetSpdxID()] {
@@ -174,16 +185,17 @@ func RemoveComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, selectedCo
 				}
 				continue
 			}
-			toRemoved := false
+			// A relationship can have several targets: keep it for the remaining ones
+			var remaining []spdx3.Element
 			for _, to := range rel.To {
-				if toRemove[to.GetSpdxID()] {
-					toRemoved = true
-					break
+				if !toRemove[to.GetSpdxID()] {
+					remaining = append(remaining, to)
 				}
 			}
-			if toRemoved {
+			if len(remaining) == 0 && len(rel.To) > 0 {
 				continue
 			}
+			rel.To = remaining
 			filteredRelationships = append(filteredRelationships, rel)
 		}
 		doc.Relationships = filteredRelationships
@@ -267,13 +279,12 @@ func RemoveComponents(ctx context.Context, sbomDoc sbom.SBOMDocument, selectedCo
 	return nil
 }
 
-func FindAllDependenciesForComponents(ctx context.Context, doc sbom.SBOMDocument, selectedComponents []interface{}) []interface{} {
+// FindAllDependenciesForComponents lists every link from or to the selected
+// components. These are the links that removing the components also removes.
+func FindAllDependenciesForComponents(ctx context.Context, doc sbom.SBOMDocument, selectedComponents []interface{}) []string {
 	log := logger.FromContext(ctx)
 
-	var totalDependencies int
-	var totalSelectedDependencies int
-
-	var dependencies []interface{}
+	var dependencies []string
 
 	switch sbomDoc := doc.Document().(type) {
 	case *parse.Document:
@@ -285,29 +296,14 @@ func FindAllDependenciesForComponents(ctx context.Context, doc sbom.SBOMDocument
 		}
 
 		for _, rel := range sbomDoc.Relationships {
-			totalDependencies++
-			fromID := rel.From.SpdxID
-
-			if pkgIDs[fromID] && (rel.RelationshipType == spdx3.RelationshipTypeDependsOn || rel.RelationshipType == spdx3.RelationshipTypeContains) {
-				totalSelectedDependencies++
-				for _, to := range rel.To {
-					dependencies = append(dependencies, to.SpdxID)
-				}
-			}
-
-			// remove describes relationships for primary components
-			if rel.RelationshipType == spdx3.RelationshipTypeDescribes {
-				for _, to := range rel.To {
-					if pkgIDs[to.SpdxID] {
-						totalSelectedDependencies++
-						dependencies = append(dependencies, to.SpdxID)
-					}
+			for _, to := range rel.To {
+				if pkgIDs[rel.From.SpdxID] || pkgIDs[to.SpdxID] {
+					dependencies = append(dependencies, fmt.Sprintf("%s %s %s", rel.From.SpdxID, rel.RelationshipType, to.SpdxID))
 				}
 			}
 		}
 
 	case *spdx.Document:
-
 		pkgIDs := make(map[string]bool)
 		for _, comp := range selectedComponents {
 			if pkg, ok := comp.(spdx.Package); ok {
@@ -316,20 +312,13 @@ func FindAllDependenciesForComponents(ctx context.Context, doc sbom.SBOMDocument
 		}
 
 		for _, rel := range sbomDoc.Relationships {
-			totalDependencies++
-			if pkgIDs[string(rel.RefA.ElementRefID)] && (rel.Relationship == "DEPENDS_ON" || rel.Relationship == "CONTAINS") {
-				totalSelectedDependencies++
-				dependencies = append(dependencies, string(rel.RefB.ElementRefID))
-			}
-
-			// remove describes relationships for primary components
-			if rel.Relationship == "DESCRIBES" && pkgIDs[string(rel.RefB.ElementRefID)] {
-				totalSelectedDependencies++
-				dependencies = append(dependencies, string(rel.RefB.ElementRefID))
+			if touchesSPDXPackage(rel, pkgIDs) {
+				dependencies = append(dependencies, fmt.Sprintf("%s %s %s",
+					common.RenderDocElementID(rel.RefA), rel.Relationship, common.RenderDocElementID(rel.RefB)))
 			}
 		}
-	case *cydx.BOM:
 
+	case *cydx.BOM:
 		compRefs := make(map[string]bool)
 		for _, comp := range selectedComponents {
 			if cdxComp, ok := comp.(cydx.Component); ok {
@@ -337,21 +326,16 @@ func FindAllDependenciesForComponents(ctx context.Context, doc sbom.SBOMDocument
 			}
 		}
 
-		if sbomDoc.Dependencies == nil {
-			log.Debugf("No dependencies found in CycloneDX BOM")
-			return dependencies
-		}
-
-		for _, dep := range *sbomDoc.Dependencies {
-			totalDependencies++
-			if compRefs[dep.Ref] {
-				totalSelectedDependencies++
-				dependencies = append(dependencies, dep)
-
-				// for _, d := range *dep.Dependencies {
-				// 	totalSelectedDependencies++
-				// 	dependencies = append(dependencies, d)
-				// }
+		for _, dep := range lo.FromPtr(sbomDoc.Dependencies) {
+			for _, ref := range lo.FromPtr(dep.Dependencies) {
+				if compRefs[dep.Ref] || compRefs[ref] {
+					dependencies = append(dependencies, fmt.Sprintf("%s dependsOn %s", dep.Ref, ref))
+				}
+			}
+			for _, ref := range lo.FromPtr(dep.Provides) {
+				if compRefs[dep.Ref] || compRefs[ref] {
+					dependencies = append(dependencies, fmt.Sprintf("%s provides %s", dep.Ref, ref))
+				}
 			}
 		}
 
@@ -359,7 +343,7 @@ func FindAllDependenciesForComponents(ctx context.Context, doc sbom.SBOMDocument
 		fmt.Println("Unsupported SBOM format")
 	}
 
-	log.Debugf("Total dependencies found: %d, Total selected dependencies: %d", totalDependencies, totalSelectedDependencies)
+	log.Debugf("Total dependencies found: %d", len(dependencies))
 
 	return dependencies
 }

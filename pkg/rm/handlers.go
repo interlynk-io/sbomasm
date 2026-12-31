@@ -137,7 +137,7 @@ func (c *ComponentsOperationEngine) selectComponents(ctx context.Context, params
 	return selectedComponents, nil
 }
 
-func (c *ComponentsOperationEngine) findDependenciesForComponents(ctx context.Context, components []interface{}) ([]interface{}, error) {
+func (c *ComponentsOperationEngine) findDependenciesForComponents(ctx context.Context, components []interface{}) ([]string, error) {
 	return cmps.FindAllDependenciesForComponents(ctx, c.doc, components), nil
 }
 
@@ -145,6 +145,6 @@ func (c *ComponentsOperationEngine) removeComponents(ctx context.Context, compon
 	return cmps.RemoveComponents(ctx, c.doc, components)
 }
 
-func (c *ComponentsOperationEngine) removeDependencies(ctx context.Context, dependencies []interface{}) error {
-	return cmps.RemoveDependencies(ctx, c.doc, dependencies)
+func (c *ComponentsOperationEngine) removeDependencies(ctx context.Context, components []interface{}) error {
+	return cmps.RemoveDependencies(ctx, c.doc, components)
 }

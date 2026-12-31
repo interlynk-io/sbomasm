@@ -244,14 +244,7 @@ func (c *ComponentsOperationEngine) Execute(ctx context.Context, params *types.R
 		if len(selectedDeps) > 0 {
 			fmt.Printf("Dry-run: would remove %d dependency reference(s):\n", len(selectedDeps))
 			for _, dep := range selectedDeps {
-				switch d := dep.(type) {
-				case string:
-					fmt.Printf("  - %s\n", d)
-				case cydx.Dependency:
-					fmt.Printf("  - %s\n", d.Ref)
-				default:
-					fmt.Printf("  - %v\n", dep)
-				}
+				fmt.Printf("  - %s\n", dep)
 			}
 		}
 		return nil
@@ -263,7 +256,7 @@ func (c *ComponentsOperationEngine) Execute(ctx context.Context, params *types.R
 	}
 
 	// Step 4: Remove dependencies
-	if err := c.removeDependencies(ctx, selectedDeps); err != nil {
+	if err := c.removeDependencies(ctx, selectedComponents); err != nil {
 		return fmt.Errorf("error removing dependencies: %w", err)
 	}
 

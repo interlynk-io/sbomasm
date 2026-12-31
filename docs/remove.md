@@ -234,7 +234,7 @@ sbomasm rm --components --name "nginx" --version "v1.21.0" input.spdx.json -o ou
 sbomasm rm --components --name "nginx" --version "v1.21.0" input.cdx.json -o output.cdx.json
 ```
 
-This also removes all dependency relationships linked to the removed component.
+This also removes all dependency relationships from or to the removed component. Relationships between the remaining components stay.
 
 #### Remove all components where a field is present
 
